@@ -1,68 +1,138 @@
-import unittest
-
+import pytest
 from fastapi.testclient import TestClient
 
 from src import app as app_module
 
 
-class UnregisterFromActivityTests(unittest.TestCase):
-    def setUp(self):
-        self.client = TestClient(app_module.app)
-        self.original_participants = app_module.activities["Chess Club"]["participants"][:]
+@pytest.fixture
+def client():
+    original_participants = {
+        activity_name: activity["participants"][:]
+        for activity_name, activity in app_module.activities.items()
+    }
 
-    def tearDown(self):
-        app_module.activities["Chess Club"]["participants"][:] = self.original_participants
+    with TestClient(app_module.app) as test_client:
+        yield test_client
 
-    def test_signup_is_visible_in_uncached_activities_response(self):
-        email = "refresh-check@mergington.edu"
-
-        signup_response = self.client.post(
-            "/activities/Chess%20Club/signup",
-            params={"email": email},
-        )
-        activities_response = self.client.get("/activities")
-
-        self.assertEqual(signup_response.status_code, 200)
-        self.assertEqual(activities_response.headers["cache-control"], "no-store")
-        self.assertIn(email, activities_response.json()["Chess Club"]["participants"])
-
-    def test_unregister_removes_participant(self):
-        email = "test-student@mergington.edu"
-        app_module.activities["Chess Club"]["participants"].append(email)
-
-        response = self.client.delete(
-            "/activities/Chess%20Club/signup",
-            params={"email": email},
-        )
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(
-            response.json(),
-            {"message": f"Unregistered {email} from Chess Club"},
-        )
-        self.assertNotIn(email, app_module.activities["Chess Club"]["participants"])
-
-    def test_unregister_returns_not_found_for_missing_participant(self):
-        response = self.client.delete(
-            "/activities/Chess%20Club/signup",
-            params={"email": "not-registered@mergington.edu"},
-        )
-
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(
-            response.json()["detail"],
-            "Student is not signed up for this activity",
-        )
-
-    def test_unregister_returns_not_found_for_missing_activity(self):
-        response = self.client.delete(
-            "/activities/Unknown%20Club/signup",
-            params={"email": "student@mergington.edu"},
-        )
-
-        self.assertEqual(response.status_code, 404)
-        self.assertEqual(response.json()["detail"], "Activity not found")
+    for activity_name, participants in original_participants.items():
+        app_module.activities[activity_name]["participants"][:] = participants
 
 
-if __name__ == "__main__":
-    unittest.main()
+def test_get_activities_returns_data_without_cache(client):
+    # Arrange
+    expected_activity = "Chess Club"
+
+    # Act
+    response = client.get("/activities")
+
+    # Assert
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert expected_activity in response.json()
+
+
+def test_signup_is_visible_in_activities_response(client):
+    # Arrange
+    activity_name = "Chess Club"
+    email = "refresh-check@mergington.edu"
+
+    # Act
+    signup_response = client.post(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+    activities_response = client.get("/activities")
+
+    # Assert
+    assert signup_response.status_code == 200
+    assert email in activities_response.json()[activity_name]["participants"]
+
+
+def test_duplicate_signup_returns_bad_request(client):
+    # Arrange
+    activity_name = "Chess Club"
+    email = "duplicate-check@mergington.edu"
+    participants_before = app_module.activities[activity_name]["participants"][:]
+
+    # Act
+    first_response = client.post(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+    duplicate_response = client.post(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+
+    # Assert
+    assert first_response.status_code == 200
+    assert duplicate_response.status_code == 400
+    assert duplicate_response.json()["detail"] == "Student already signed up for this activity"
+    assert app_module.activities[activity_name]["participants"].count(email) == 1
+    assert len(app_module.activities[activity_name]["participants"]) == len(participants_before) + 1
+
+
+def test_signup_for_unknown_activity_returns_not_found(client):
+    # Arrange
+    activity_name = "Unknown Club"
+    email = "student@mergington.edu"
+
+    # Act
+    response = client.post(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+
+    # Assert
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Activity not found"
+
+
+def test_unregister_removes_participant(client):
+    # Arrange
+    activity_name = "Chess Club"
+    email = "test-student@mergington.edu"
+    app_module.activities[activity_name]["participants"].append(email)
+
+    # Act
+    response = client.delete(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+
+    # Assert
+    assert response.status_code == 200
+    assert response.json() == {"message": f"Unregistered {email} from {activity_name}"}
+    assert email not in app_module.activities[activity_name]["participants"]
+
+
+def test_unregister_missing_participant_returns_not_found(client):
+    # Arrange
+    activity_name = "Chess Club"
+    email = "not-registered@mergington.edu"
+
+    # Act
+    response = client.delete(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+
+    # Assert
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Student is not signed up for this activity"
+
+
+def test_unregister_from_unknown_activity_returns_not_found(client):
+    # Arrange
+    activity_name = "Unknown Club"
+    email = "student@mergington.edu"
+
+    # Act
+    response = client.delete(
+        f"/activities/{activity_name}/signup",
+        params={"email": email},
+    )
+
+    # Assert
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Activity not found"
